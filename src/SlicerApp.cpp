@@ -58,6 +58,8 @@
 #include "crosspad-gui/components/touch_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
+#include "crosspad-gui/components/file_explorer.h"
+#include "crosspad-gui/platform/IGuiPlatform.h"
 
 #include "lvgl.h"
 
@@ -173,7 +175,7 @@ bool     s_loading = false;
 std::string s_loadError;
 bool     s_ovPending = false, s_viewWanted = false;
 uint32_t s_wantA = 0, s_wantB = 0;
-bool     s_listPending = false, s_exportPending = false;
+bool     s_exportPending = false;
 bool     s_savePerf = false;                 // KIT: a User kit in PERF, not a Slice kit
 lv_obj_t* s_kindDialog = nullptr;            // KIT's question, while it is up
 Edit     s_editParam = Edit::None, s_editSel = Edit::None, s_editMove = Edit::None, s_editAtk = Edit::None;
@@ -773,110 +775,24 @@ void open_overlay(const char* title)
     lv_label_set_text(t, title);
 }
 
-void overlay_item(const char* text, lv_event_cb_t cb, void* ud)
+/* The card, a folder at a time, in crosspad-gui's file explorer -- the one
+ * every app picks a file with: FILES opens the recordings, then the folder it
+ * was left in (rememberAs). Its paths are the card's own ("/crosspad/...");
+ * the tools read the platform's (storagePath()). */
+constexpr const char* kRecordings = "/crosspad/recordings";   // ISampleToolsPlatform: where takes go
+
+void picked_cb(lv_event_t* e)
 {
-    lv_obj_t* b = lv_button_create(s_overlay);
-    lv_obj_set_size(b, LV_PCT(100), 24);
-    lv_obj_set_style_radius(b, 6, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_bg_color(b, kPanel, 0);
-    lv_obj_set_style_outline_color(b, kMark, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_outline_width(b, 2, LV_STATE_FOCUS_KEY);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
-    lv_obj_t* l = lv_label_create(b);
-    lv_obj_set_style_text_color(l, kText, 0);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(l, LV_PCT(100));
-    lv_label_set_text(l, text);
-    lv_obj_center(l);
-#ifdef SLI_USE_ENCODER
-    if (s_overlayGroup) lv_group_add_obj(s_overlayGroup, b);
-#endif
-}
-
-/* The card, a folder at a time: FILES opens the recordings, or the folder
- * last looked in; the rows are paged, forty objects rather than a folder's
- * worth. */
-constexpr uint32_t kPageRows = 40;
-std::string          s_browseDir;      // "" = the recordings, until a folder is opened
-crosspad::CardFolder s_folder;
-uint32_t             s_page = 0;
-
-void browse(const std::string& dir)
-{
-    auto* st = tools();
-    if (!st) return;
-    close_overlay();
-    if (st->requestFolder(dir)) {
-        s_listPending = true;
-        set_text(s_info, "Reading the card ...");
-    } else {
-        set_text(s_info, "The card is busy -- try again.");
-    }
-}
-
-void fill_list();
-
-void entry_cb(lv_event_t* e)
-{
-    const size_t i = (size_t)(intptr_t)lv_event_get_user_data(e);
-    if (i >= s_folder.size()) return;
-    const std::string path = s_folder.path + "/" + s_folder.name(i);
-    if (s_folder.isFolder(i)) { browse(path); return; }
-    close_overlay();
-    load(path, 0, 0);
-}
-
-void fill_list()
-{
-    auto* st = tools();
-    if (!st) return;
-    const std::string root = st->cardRoot();
-    const bool atRoot = s_folder.path.size() <= root.size();
-    std::string title = atRoot ? std::string("/") : s_folder.path.substr(root.size());
-    if (title.size() > 36) title = "..." + title.substr(title.size() - 33);
-    open_overlay(title.c_str());
-    if (!atRoot) {
-        overlay_item(LV_SYMBOL_UP " ..", [](lv_event_t*) {
-            browse(s_folder.path.substr(0, s_folder.path.find_last_of('/')));
-        }, nullptr);
-    }
-    if (s_page) {
-        overlay_item(LV_SYMBOL_UP " earlier", [](lv_event_t*) {
-            s_page -= std::min(s_page, kPageRows);
-            close_overlay();
-            fill_list();
-        }, nullptr);
-    }
-    const size_t end = std::min<size_t>(s_folder.size(), (size_t)s_page + kPageRows);
-    for (size_t i = s_page; i < end; ++i) {
-        const std::string label = std::string(s_folder.isFolder(i) ? LV_SYMBOL_DIRECTORY " " : LV_SYMBOL_AUDIO " ") +
-                                  s_folder.name(i);
-        overlay_item(label.c_str(), entry_cb, (void*)(intptr_t)i);
-    }
-    if (end < s_folder.size()) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), LV_SYMBOL_DOWN " %u more", (unsigned)(s_folder.size() - end));
-        overlay_item(buf, [](lv_event_t*) {
-            s_page += kPageRows;
-            close_overlay();
-            fill_list();
-        }, nullptr);
-    }
-    auto note = [](const char* text) {
-        lv_obj_t* l = lv_label_create(s_overlay);
-        lv_obj_set_style_text_color(l, kDim, 0);
-        lv_label_set_text(l, text);
-    };
-    if (!s_folder.size()) note("No folders or WAVs here.");
-    if (s_folder.truncated) note("Only the first 2000 are listed.");
-    overlay_item(LV_SYMBOL_CLOSE " Cancel", [](lv_event_t*) { close_overlay(); }, nullptr);
+    lv_obj_delete_async(lv_obj_get_parent(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+    const crosspad_gui::FileItem f = GetCurrentFile();
+    if (f.path.empty() || f.isFolder) return;      // Close: nothing picked
+    load(crosspad_gui::getGuiPlatform().storagePath(f.path), 0, 0);
 }
 
 void file_cb(lv_event_t*)
 {
     if (s_overlay) return;
-    browse(s_browseDir);
+    lv_CreateFileExplorer(s_root, FILTER_AUDIO, kRecordings, picked_cb, nullptr, "slicer");
 }
 
 // ── the busy box: APPLY and KIT ────────────────────────────────────────────
@@ -1355,17 +1271,6 @@ void tick_cb(lv_timer_t*)
         } else if (s_fxPending) {
             s_fxPending = false;
             fx_done(job == crosspad::ToolJob::Ready, st->jobResult());
-        } else if (s_listPending) {
-            s_listPending = false;
-            show_info();
-            if (job == crosspad::ToolJob::Ready) {
-                s_folder = st->folder();
-                s_browseDir = s_folder.path;
-                s_page = 0;
-                fill_list();
-            } else {
-                set_text(s_info, st->jobResult().c_str());
-            }
         } else if (s_exportPending) {
             s_exportPending = false;
             const bool ok = job == crosspad::ToolJob::Ready;
@@ -1673,7 +1578,7 @@ void Slicer_destroy(lv_obj_t* root)
         s_snapBtn = s_info = s_top = s_fastBtn = nullptr;
     s_dragging = false;
     s_snapWanted = s_snapPending = false;
-    s_playing = s_chopping = s_ovPending = s_viewWanted = s_listPending = s_exportPending = s_fxPending = false;
+    s_playing = s_chopping = s_ovPending = s_viewWanted = s_exportPending = s_fxPending = false;
     s_fxPitchBtn = s_fxLpBtn = s_fxHpBtn = s_fxNormBtn = s_fxInfo = nullptr;
     s_editFxPitch = s_editFxLp = s_editFxHp = Edit::None;
     s_fxNormNext = false;
