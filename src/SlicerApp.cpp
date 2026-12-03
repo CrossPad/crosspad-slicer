@@ -58,6 +58,7 @@
 #include "crosspad-gui/components/touch_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
+#include "crosspad-gui/components/encoder_accel.h"
 #include "crosspad-gui/components/file_explorer.h"
 #include "crosspad-gui/platform/IGuiPlatform.h"
 
@@ -1515,6 +1516,7 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_t* tools_row = make_row(s_root, 24);
     s_selBtn = make_editable(tools_row, 40, "SEL 1", sel_cb);
     s_moveBtn = make_editable(tools_row, 40, "MOVE", move_cb);
+    lv_obj_add_flag(s_moveBtn, crosspad_gui::kOwnEncoderSteps);   // its own FINE and FAST
     make_button(tools_row, 26, LV_SYMBOL_PLUS, add_cb);
     make_button(tools_row, 30, "DEL", del_cb);
     s_atkBtn = make_editable(tools_row, 46, "ATK 0", atk_cb);
