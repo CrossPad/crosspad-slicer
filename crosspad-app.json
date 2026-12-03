@@ -12,10 +12,11 @@
   ],
   "requires": {
     "crosspad-core": ">=2.44.0,<3.0.0",
-    "crosspad-gui": ">=2.15.0,<3.0.0"
+    "crosspad-gui": ">=2.16.0,<3.0.0"
   },
   "changelog": [
-    "0.7.3: the info line under the waveform no longer cuts its hints mid-word. The hint of an empty Slicer ended ... and press SLIC...; it and the SNAP, cutting, attack, kit-not-saved and FX lines are shorter now, and a long file or kit name is shortened in its middle (rec_001_p+3..00.wav) so the words after it stay on the line. Host test tests/test_info_line.cpp measures every sentence in the line's font. (0.7.2 is the encoder-steps fix, a separate change.)",
+    "0.7.3: the info line under the waveform no longer cuts its hints mid-word. The hint of an empty Slicer ended ... and press SLIC...; it and the SNAP, cutting, attack, kit-not-saved and FX lines are shorter now, and a long file or kit name is shortened in its middle (rec_001_p+3..00.wav) so the words after it stay on the line. Host test tests/test_info_line.cpp measures every sentence in the line's font.",
+    "0.7.2: MOVE keeps its own steps (FINE, and FAST held) when the encoder speed-up of crosspad-gui 2.16 multiplies a fast turn elsewhere; SENS, PITCH, ATK and the FX values are sped up like any other value. Requires crosspad-gui 2.16.",
     "0.7.1: a take the tools cannot read (a 24-bit or float WAV, not a WAV) no longer reboots the board after FILES: the info line says why (Not opened: cannot read <name> -- 16-bit WAV only) instead of naming a slice that was never made, and PLAY, the pads, a mode or value turned do nothing with it until another take is picked.",
     "0.7.0: FILES opens crosspad-gui's file explorer, the one the Sampler picks samples with -- folders on the left, what the highlighted one holds on the right, a WAV heard as the encoder rests on it -- instead of the Slicer's own paged list; it opens on the recordings, then in the folder the Slicer left it in. Requires crosspad-gui 2.15.",
     "0.6.0: MOVE as the pad editor's markers: a second tap goes FINE by finger too (it fell back to coarse), the row above the picture is a FAST button while MOVE is turned (held, ten times as far a detent), and zoomed in a finger dragged across the picture scrolls it. Requires crosspad-gui 2.13.",

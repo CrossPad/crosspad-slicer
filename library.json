@@ -11,7 +11,7 @@
     ],
     "dependencies": {
         "crosspad-core": ">=2.44.0,<3.0.0",
-        "crosspad-gui": ">=2.15.0,<3.0.0"
+        "crosspad-gui": ">=2.16.0,<3.0.0"
     },
     "build": {
         "appLibrary": true
