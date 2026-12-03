@@ -63,6 +63,8 @@
 
 #include "lvgl.h"
 
+#include "InfoLine.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -227,6 +229,23 @@ std::string base_of(const std::string& p)
 void set_text(lv_obj_t* l, const char* t)
 {
     if (l && std::strcmp(lv_label_get_text(l), t) != 0) lv_label_set_text(l, t);
+}
+
+namespace info = slicer_info;   // the info line's sentences (InfoLine.hpp), each measured by the host test
+
+/// The info line says @p line, the "{}" in it being @p name -- shortened in
+/// its middle when the line has no room for all of it.
+void say_named(const char* line, const std::string& name)
+{
+    if (!s_info) return;
+    const int32_t w = lv_obj_get_content_width(s_info);   // 0 until the screen is laid out
+    set_text(s_info, info::with_name(line, name, w > 0 ? w : info::kWidth).c_str());
+}
+
+/// The info line says what went wrong: @p what, then the engine's own @p reason.
+void say_reason(const char* what, const std::string& reason)
+{
+    set_text(s_info, (std::string(what) + reason).c_str());
 }
 
 /// The same hues the exported kit gives its pads (SampleToolsPort).
@@ -534,28 +553,30 @@ void show_info()
     if (!s_info) return;
     char buf[112];
     if (s_file.empty()) {
-        std::snprintf(buf, sizeof(buf), "Pick a take -- or record one in the Recorder and press SLICE there.");
+        set_text(s_info, info::kPick);
+        return;
     } else if (s_loading) {
-        std::snprintf(buf, sizeof(buf), "Reading %s ...", base_of(s_file).c_str());
+        say_named(info::kReading, base_of(s_file));
+        return;
     } else if (!s_loadError.empty()) {
         const bool unreadable = s_loadError.rfind("cannot read", 0) == 0;
-        std::snprintf(buf, sizeof(buf), "Not opened: %s%s", s_loadError.c_str(),
-                      unreadable ? " -- 16-bit WAV only." : "");
+        if (unreadable) say_named(info::kNotOpenedWav, s_loadError);
+        else say_reason(info::kNotOpened, s_loadError);
+        return;
     } else if (s_starts.empty()) {
         /* Nothing sliced yet (the picture is still to come): no slice to name. */
         std::snprintf(buf, sizeof(buf), "%s", base_of(s_file).c_str());
     } else if (s_mode == Mode::Free && s_starts.size() <= 1 && !s_chopping) {
-        std::snprintf(buf, sizeof(buf), "FREE: hit a pad -- the loop plays -- then hit pads to cut it.");
+        std::snprintf(buf, sizeof(buf), "%s", info::kFree);
     } else if (s_editPitch != Edit::None) {
-        std::snprintf(buf, sizeof(buf), "Pitch %+d st, varispeed: PLAY, the pads and KIT hear it.", s_semis);
+        std::snprintf(buf, sizeof(buf), info::kPitch, s_semis);
     } else if (s_editAtk != Edit::None) {
-        std::snprintf(buf, sizeof(buf), "Attack %u ms on every slice: the pads play it, KIT writes it.",
-                      (unsigned)kAttacks[s_atk]);
+        std::snprintf(buf, sizeof(buf), info::kAttack, (unsigned)kAttacks[s_atk]);
     } else if (s_chopping) {
-        std::snprintf(buf, sizeof(buf), "Cutting: %u slices -- dark pads cut, lit pads play from their cut.", (unsigned)s_starts.size());
+        std::snprintf(buf, sizeof(buf), info::kCutting, (unsigned)s_starts.size());
     } else {
         const uint32_t a = s_starts[s_sel], b = slice_end(s_sel);
-        std::snprintf(buf, sizeof(buf), "Slice %d/%u   %.3f - %.3f s   (%.3f s)", s_sel + 1, (unsigned)s_starts.size(),
+        std::snprintf(buf, sizeof(buf), info::kSlice, s_sel + 1, (unsigned)s_starts.size(),
                       (double)(a - s_regA) / s_rate, (double)(b - s_regA) / s_rate, (double)(b - a) / s_rate);
     }
     set_text(s_info, buf);
@@ -892,7 +913,7 @@ void name_done_cb(lv_event_t* e)
         set_text(s_info, "");
         busy_open("SAVING KIT", name);
     } else {
-        set_text(s_info, "Not saved: that name cannot be a folder, or the card is busy.");
+        set_text(s_info, info::kKitNotSaved);
     }
 }
 
@@ -1124,15 +1145,13 @@ void fx_apply_cb(lv_event_t*)
 /// pads, the slices as they were, the FX back to neutral.
 void fx_done(bool ok, const std::string& result)
 {
-    char buf[112];
     if (!ok) {
         s_fxNormNext = false;
-        std::snprintf(buf, sizeof(buf), "FX not applied: %s", result.c_str());
-        set_text(s_info, buf);
+        say_reason(info::kFxNotApplied, result);
         busy_end();
         return;
     }
-    const char* note = "";
+    const char* said = info::kFxOn;
     if (s_fxNormNext) {
         /* The render is on the card; the normalize is asked of it now. */
         s_fxNormNext = false;
@@ -1145,9 +1164,9 @@ void fx_done(bool ok, const std::string& result)
             busy_progress(0);
             return;
         }
-        note = " (NORMALIZE did not start: the card was busy)";
+        said = info::kFxOnNormBusy;
     } else if (s_fxNorm && result == s_fxNormFrom) {
-        note = " (already at full level)";
+        said = info::kFxOnFullLevel;
     }
     s_file = result;
     s_ov = crosspad::WaveOverview{};
@@ -1156,8 +1175,7 @@ void fx_done(bool ok, const std::string& result)
     request_view(s_regA, s_regB);
     fx_reset();
     show_buttons();
-    std::snprintf(buf, sizeof(buf), "FX on: %s%s -- the slices and KIT play it.", base_of(result).c_str(), note);
-    set_text(s_info, buf);
+    say_named(said, base_of(result));
     busy_end();
 }
 
@@ -1274,12 +1292,8 @@ void tick_cb(lv_timer_t*)
         } else if (s_exportPending) {
             s_exportPending = false;
             const bool ok = job == crosspad::ToolJob::Ready;
-            char buf[112];
-            std::snprintf(buf, sizeof(buf),
-                          !ok ? "Not saved: %s"
-                              : (s_savePerf ? "Saved the User kit %s -- Kits, PERF." : "Saved the Slice kit %s -- Kits, SLICE."),
-                          st->jobResult().c_str());
-            set_text(s_info, buf);
+            if (!ok) say_reason(info::kNotSaved, st->jobResult());
+            else say_named(s_savePerf ? info::kSavedUserKit : info::kSavedSliceKit, st->jobResult());
             busy_end();
         } else if (s_viewWanted) {
             request_view(s_wantA, s_wantB);
@@ -1382,8 +1396,7 @@ void snap_cb(lv_event_t*)
     s_snap = !s_snap;
     if (s_snap) slices_changed();
     show_buttons();
-    set_text(s_info, s_snap ? "SNAP on: every cut on the zero crossing before it -- no clicks, the hit's attack kept."
-                            : "SNAP off: the cuts stay where they are put.");
+    set_text(s_info, s_snap ? info::kSnapOn : info::kSnapOff);
 }
 
 /// @p b out of the screen's ring and into the window's.
@@ -1400,7 +1413,7 @@ lv_obj_t* in_overlay(lv_obj_t* b)
 void fx_cb(lv_event_t*)
 {
     if (s_overlay || busy_working() || s_fxPending || s_loading) return;
-    if (s_file.empty()) { set_text(s_info, "Pick a take first -- FX works on the loop being sliced."); return; }
+    if (s_file.empty()) { set_text(s_info, info::kFxNeedsTake); return; }
     open_overlay("FX on the sliced loop");
     lv_obj_set_style_pad_row(s_overlay, 5, 0);
     lv_obj_t* r1 = make_row(s_overlay, 28);
