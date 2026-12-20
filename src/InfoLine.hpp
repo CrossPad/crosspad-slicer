@@ -89,7 +89,8 @@ inline std::string with_name(const std::string& line, const std::string& name, i
     F(kFxOnNormBusy,    "FX on, not normalized (card busy): {}")                            \
     F(kFxOnFullLevel,   "FX on, already at full level: {}")                                 \
     F(kSavedUserKit,    "Saved the User kit {} -- Kits, PERF.")                             \
-    F(kSavedSliceKit,   "Saved the Slice kit {} -- Kits, SLICE.")
+    F(kSavedSliceKit,   "Saved the Slice kit {} -- Kits, SLICE.")                           \
+    F(kOnTrack,         "Saved {} -- track %d plays it now.", 8)
 
 #define SLICER_INFO_DECLARE(name, text, ...) inline constexpr char name[] = text;
 SLICER_INFO_FIXED(SLICER_INFO_DECLARE)

@@ -37,6 +37,11 @@
  *
  * Outside FREE the pads play their slices. The card and the audio are all
  * crosspad::ISampleTools; the recorder hands its loop over through it.
+ *
+ * Slicer edit (Arrange, an armed Slice-kit track's menu): the track's kit
+ * opens here -- its loop, every pad's cut, ATK and PITCH -- with the song
+ * playing on. KIT saves it as a new Slice kit ("HHB 2") and puts it on the
+ * track; the kit it came from stays on the card. BACK goes back to Arrange.
  */
 
 #include "crosspad-slicer/SlicerApp.hpp"
@@ -48,6 +53,11 @@
 #endif
 
 #include "crosspad/app/AppRegistrar.hpp"
+#include "crosspad/kit/IKitManager.hpp"
+#include "crosspad/kit/KitFolders.hpp"
+#include "crosspad/kit/KitPathUtils.hpp"
+#include "crosspad/song/ArrangeFocus.hpp"
+#include "crosspad/song/ISongEngine.hpp"
 #include "crosspad/pad/IPadLogicHandler.hpp"
 #include "crosspad/pad/PadLedController.hpp"
 #include "crosspad/pad/PadManager.hpp"
@@ -55,6 +65,7 @@
 #include "crosspad/sampletools/ISampleTools.hpp"
 #include "crosspad/sampletools/SampleFx.hpp"
 #include "crosspad/sampletools/SliceMath.hpp"
+#include "crosspad-gui/components/power_gesture.h"
 #include "crosspad-gui/components/touch_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
@@ -71,6 +82,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -204,6 +216,11 @@ lv_obj_t* s_fxInfo = nullptr;
 bool     s_snap = true;
 bool     s_snapWanted = false, s_snapPending = false;
 std::vector<uint32_t> s_snapAsked;
+/* Slicer edit: the Arrange track whose Slice kit is on screen (-1: none),
+ * and that kit's name. KIT then saves a new Slice kit and puts it on the
+ * track. */
+int      s_kitTrack = -1;
+std::string s_kitName;
 bool     s_chopping = false;             // FREE: the loop is playing and pads cut it
 bool     s_playing = false;              // PLAY: the whole loop, looped
 int32_t  s_headX = -1;                   // playhead column as drawn, -1 = none
@@ -710,10 +727,11 @@ void atk_cb(lv_event_t* e)
 
 // ── actions ────────────────────────────────────────────────────────────────
 
-void back_cb(lv_event_t* e)
+/// As the power click: a window or a turned value first, then the screen that
+/// opened the Slicer (Arrange, for Slicer edit), else home.
+void back_cb(lv_event_t*)
 {
-    auto* app = static_cast<App*>(lv_event_get_user_data(e));
-    if (app) app->destroyAppAsync();
+    crosspad_gui::powerBack();
 }
 
 void mode_cb(lv_event_t*)
@@ -918,12 +936,37 @@ void name_done_cb(lv_event_t* e)
     }
 }
 
+/// A Slice kit name no kit on the card has: @p name with a number after it,
+/// the next one up when it has one already ("HHB" -> "HHB 2" -> "HHB 3").
+std::string next_kit_name(const std::string& name)
+{
+    std::string stem = name;
+    int n = 2;
+    const size_t sp = name.find_last_of(' ');
+    if (sp != std::string::npos && sp + 1 < name.size() &&
+        name.find_first_not_of("0123456789", sp + 1) == std::string::npos) {
+        stem = name.substr(0, sp);
+        n = std::atoi(name.c_str() + sp + 1) + 1;
+    }
+    crosspad::IKitManager* km = crosspad::getKitManager();
+    for (;; ++n) {
+        const std::string cand = stem + " " + std::to_string(n);
+        const std::string path = std::string(crosspad::KitFolders::kSlicer) + "/" + cand + "/kit.json";
+        bool taken = false;
+        for (int i = 0; km && i < km->getKitCount() && !taken; ++i) {
+            const crosspad::KitInfo* k = km->getKit(i);
+            taken = k && k->path == path;
+        }
+        if (!taken) return cand;
+    }
+}
+
 /// The name, the take's own by default, for the kind KIT's question chose.
 void ask_name()
 {
     if (!s_root || s_file.empty() || s_starts.empty() || s_overlay || busy_working()) return;
-    std::string name = base_of(s_file);
-    if (name.size() > 4) name.resize(name.size() - 4);
+    std::string name = s_kitTrack >= 0 ? next_kit_name(s_kitName) : base_of(s_file);
+    if (s_kitTrack < 0 && name.size() > 4) name.resize(name.size() - 4);
     for (auto& c : name) c = (char)toupper((unsigned char)c);
     open_overlay(s_savePerf ? "User kit name (PERF)" : "Slice kit name (SLICE)");
     lv_obj_set_style_pad_row(s_overlay, 2, 0);
@@ -964,6 +1007,12 @@ void save_cb(lv_event_t*)
     if (s_file.empty() || s_starts.empty() || s_overlay || s_kindDialog || busy_working()) return;
     if (auto* st = tools()) { st->stopPreview(); s_playing = s_chopping = false; }
     show_buttons();
+    /* Slicer edit: the track plays a Slice kit, so a Slice kit it is. */
+    if (s_kitTrack >= 0) {
+        s_savePerf = false;
+        ask_name();
+        return;
+    }
     static const ui_modal_button_t kKinds[] = {
         {"User kit", UI_MODAL_BUTTON_PRIMARY},
         {"Slice kit", UI_MODAL_BUTTON_NORMAL},
@@ -1240,6 +1289,74 @@ void take_hits()
     if (changed) slices_changed();
 }
 
+/// Slicer edit: the Slice kit just saved, @p name, is the track's kit from now
+/// on -- the song loads it while the track is live, and Arrange's undo takes
+/// it back. False when there is no track to put it on, or the kit did not
+/// make the kit list (no room until a restart).
+bool put_on_track(const std::string& name)
+{
+    auto* se = crosspad::getPlatformServices().songEngine;
+    if (s_kitTrack < 0 || s_savePerf || !se) return false;
+    const std::string path = std::string(crosspad::KitFolders::kSlicer) + "/" + name + "/kit.json";
+    crosspad::IKitManager* km = crosspad::getKitManager();
+    bool listed = false;
+    for (int i = 0; km && i < km->getKitCount() && !listed; ++i) {
+        const crosspad::KitInfo* k = km->getKit(i);
+        listed = k && k->path == path;
+    }
+    if (!listed) return false;
+    {
+        std::lock_guard<std::recursive_mutex> l(se->songMutex());
+        auto& song = se->song();
+        if (song.seqRoute(s_kitTrack) != 0) return false;
+        song.setTrackKit(s_kitTrack, path);
+    }
+    se->commit();
+    s_kitName = name;
+    char buf[112];
+    std::snprintf(buf, sizeof(buf), info::kOnTrack, s_kitTrack + 1);
+    say_named(buf, name);
+    return true;
+}
+
+/// Slicer edit: Arrange's armed Slice-kit track, sent here by its menu --
+/// the kit's loop on screen, each pad's cut, its ATK and PITCH. The kit the
+/// kits' engine holds is the track's (Arrange opens this only once it is).
+bool open_track_kit()
+{
+    s_kitTrack = -1;
+    s_kitName.clear();
+    const crosspad::ArrangeFocus& f = crosspad::arrangeFocus();
+    if (!f.held() || !f.seq || f.source != crosspad::SeqSource::Kit) return false;
+    crosspad::IKitManager* km = crosspad::getKitManager();
+    const crosspad::KitInfo* k = km ? km->getCurrentKit() : nullptr;
+    if (!k || k->engine != crosspad::KitEngine::Slice) return false;
+    std::string sample;
+    std::vector<uint32_t> starts;
+    uint32_t end = 0;
+    uint16_t attack = 0;
+    for (const auto& pad : k->pads) {
+        if (pad.samples.empty()) continue;
+        const auto& sl = pad.samples.front();
+        if (sample.empty()) { sample = sl.sample; attack = pad.attack; }
+        if (sl.sample != sample || sl.end <= sl.start) continue;
+        starts.push_back(sl.start);
+        end = std::max(end, sl.end);
+    }
+    if (starts.empty()) return false;
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    load(crosspad::kitFsPath(crosspad::resolveKitSamplePath(k->path, sample)), starts.front(), end);
+    s_starts = starts;                   // kept: the picture coming back makes no new ones
+    s_atk = 0;
+    for (int i = 0; i < (int)(sizeof(kAttacks) / sizeof(kAttacks[0])); ++i)
+        if (kAttacks[i] <= attack) s_atk = i;
+    s_semis = k->pitch;
+    s_kitTrack = f.track;
+    s_kitName = k->name;
+    return true;
+}
+
 void tick_cb(lv_timer_t*)
 {
     auto* st = tools();
@@ -1294,7 +1411,8 @@ void tick_cb(lv_timer_t*)
             s_exportPending = false;
             const bool ok = job == crosspad::ToolJob::Ready;
             if (!ok) say_reason(info::kNotSaved, st->jobResult());
-            else say_named(s_savePerf ? info::kSavedUserKit : info::kSavedSliceKit, st->jobResult());
+            else if (!put_on_track(st->jobResult()))
+                say_named(s_savePerf ? info::kSavedUserKit : info::kSavedSliceKit, st->jobResult());
             busy_end();
         } else if (s_viewWanted) {
             request_view(s_wantA, s_wantB);
@@ -1543,9 +1661,9 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     s_hitTail.store(s_hitHead.load());
     std::string file;
     uint32_t a = 0, b = 0;
-    if (auto* st = tools(); st && st->takeHandoff(file, a, b)) {
+    if (auto* st = tools(); !open_track_kit() && st && st->takeHandoff(file, a, b)) {
         load(file, a, b);
-    } else if (!s_file.empty()) {
+    } else if (s_kitTrack < 0 && !s_file.empty()) {
         s_loading = true;                   // back to the loop left last time
         s_loadError.clear();
         request_view(s_regA, s_regB);
