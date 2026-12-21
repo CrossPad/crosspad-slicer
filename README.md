@@ -4,6 +4,7 @@ Chop a loop into slices -- by its hits, into equal parts, or live on the pads --
 
 ## Changelog
 
+- **0.9.0**: sharp at any window size on the PC simulator (`--hires`)
 - **0.8.0**: Slicer edit opens from an armed Slice-kit track in Arrange
 - **0.7.3**: fix: info line no longer cuts hints mid-word
 - **0.7.2**: MOVE keeps its own fine and fast steps
