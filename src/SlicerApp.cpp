@@ -69,6 +69,7 @@
 #include "crosspad-gui/components/power_gesture.h"
 #include "crosspad-gui/components/touch_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
+#include "crosspad-gui/components/wave_shape.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
 #include "crosspad-gui/components/encoder_accel.h"
 #include "crosspad-gui/components/file_explorer.h"
@@ -183,6 +184,7 @@ constexpr uint16_t kAttacks[] = {0, 1, 2, 5, 10, 15, 20, 30, 50, 75, 100, 150, 2
 int      s_atk = 0;                      // index into kAttacks
 int      s_semis = 0;                    // the loop transposed, varispeed
 crosspad::WaveOverview s_ov;             // the picture drawn: the loop, or a zoom
+crosspad_gui::WaveShape s_shape;         // and as a larger display draws it
 std::vector<uint8_t> s_env;              // the loop's envelope, for HITS
 uint32_t s_envHop = 0, s_envStart = 0;
 bool     s_loading = false;
@@ -302,11 +304,21 @@ void SlicerPadLogic::onActivate(crosspad::PadManager&) { paint_pads(); }
 
 // ── the picture ────────────────────────────────────────────────────────────
 
+/// Columns to ask a picture for: kCols, or on a display finer than the
+/// CrossPad's one per pixel of the box it is drawn in.
+uint16_t view_cols()
+{
+    if (cp_ui_scale() <= 1.0f || !s_wave) return kCols;
+    lv_obj_update_layout(s_wave);
+    const int32_t w = lv_obj_get_content_width(s_wave);
+    return w > 0 ? (uint16_t)std::min<int32_t>(w, 4096) : kCols;
+}
+
 void request_view(uint32_t a, uint32_t b)
 {
     auto* st = tools();
     if (!st || s_file.empty()) return;
-    if (st->requestOverview(s_file, a, b, kCols)) {
+    if (st->requestOverview(s_file, a, b, view_cols())) {
         s_ovPending = true;
         s_viewWanted = false;
     } else {
@@ -386,7 +398,11 @@ void wave_draw_cb(lv_event_t* e)
     }
     const size_t cols = s_ov.lo.size();
     const uint32_t selA = s_starts.empty() ? 0 : s_starts[s_sel], selB = s_starts.empty() ? 0 : slice_end(s_sel);
-    for (size_t c = 0; c < cols; ++c) {
+    if (cp_ui_scale() > 1.0f && s_ov.hi16.size() == cols && s_ov.lo16.size() == cols) {
+        s_shape.set({box.x1, top, box.x2, box.y2}, s_ov.lo16, s_ov.hi16);
+        s_shape.draw(layer, box.x1, box.x2, kWave);
+        if (selB > a && selA < s_ov.end) s_shape.draw(layer, xOf(selA), xOf(selB) - 1, kWaveSel);
+    } else for (size_t c = 0; c < cols; ++c) {
         const int32_t x = box.x1 + (int32_t)(c * w / cols);
         const uint32_t f = a + (uint32_t)((uint64_t)c * len / cols);
         const int32_t y1 = mid - (int32_t)s_ov.hi[c] * half / 128;
