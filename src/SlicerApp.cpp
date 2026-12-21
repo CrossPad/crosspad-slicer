@@ -45,6 +45,7 @@
  */
 
 #include "crosspad-slicer/SlicerApp.hpp"
+#include "crosspad-gui/design/cp_scale.h"
 
 #if __has_include("pc_stubs/PcApp.hpp")
   #include "pc_stubs/PcApp.hpp"
@@ -256,7 +257,7 @@ namespace info = slicer_info;   // the info line's sentences (InfoLine.hpp), eac
 void say_named(const char* line, const std::string& name)
 {
     if (!s_info) return;
-    const int32_t w = lv_obj_get_content_width(s_info);   // 0 until the screen is laid out
+    const int32_t w = cp_unscale(lv_obj_get_content_width(s_info));   // 0 until the screen is laid out
     set_text(s_info, info::with_name(line, name, w > 0 ? w : info::kWidth).c_str());
 }
 
@@ -803,8 +804,8 @@ void open_overlay(const char* title)
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_FLOATING);
     lv_obj_set_style_bg_color(s_overlay, kBg, 0);
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_all(s_overlay, 6, 0);
-    lv_obj_set_style_pad_row(s_overlay, 3, 0);
+    lv_obj_set_style_pad_all(s_overlay, CP_S(6), 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(3), 0);
     lv_obj_set_flex_flow(s_overlay, LV_FLEX_FLOW_COLUMN);
 #ifdef SLI_USE_ENCODER
     s_overlayGroup = lv_group_create();
@@ -883,15 +884,15 @@ void busy_build()
     s_busy = lv_obj_create(s_wave);
     lv_obj_remove_style_all(s_busy);
     lv_obj_set_size(s_busy, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(s_busy, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_align(s_busy, LV_ALIGN_TOP_MID, 0, CP_S(2));
     lv_obj_set_style_bg_color(s_busy, kBg, 0);
     lv_obj_set_style_bg_opa(s_busy, LV_OPA_90, 0);
-    lv_obj_set_style_radius(s_busy, 4, 0);
+    lv_obj_set_style_radius(s_busy, CP_S(4), 0);
     lv_obj_set_style_border_color(s_busy, kAccent, 0);
-    lv_obj_set_style_border_width(s_busy, 1, 0);
-    lv_obj_set_style_pad_hor(s_busy, 6, 0);
-    lv_obj_set_style_pad_ver(s_busy, 3, 0);
-    lv_obj_set_style_pad_row(s_busy, 2, 0);
+    lv_obj_set_style_border_width(s_busy, CP_S(1), 0);
+    lv_obj_set_style_pad_hor(s_busy, CP_S(6), 0);
+    lv_obj_set_style_pad_ver(s_busy, CP_S(3), 0);
+    lv_obj_set_style_pad_row(s_busy, CP_S(2), 0);
     lv_obj_set_flex_flow(s_busy, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_busy, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(s_busy, LV_OBJ_FLAG_SCROLLABLE);
@@ -901,13 +902,13 @@ void busy_build()
     lv_obj_set_style_text_color(s_busyText, kAccent, 0);
     lv_label_set_text(s_busyText, "");
     s_busyBar = lv_bar_create(s_busy);
-    lv_obj_set_size(s_busyBar, LV_PCT(100), 3);
+    lv_obj_set_size(s_busyBar, LV_PCT(100), CP_S(3));
     lv_bar_set_range(s_busyBar, 0, 100);
     lv_obj_set_style_bg_color(s_busyBar, kDim, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_busyBar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_busyBar, kAccent, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s_busyBar, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_busyBar, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_busyBar, CP_S(2), LV_PART_MAIN);
+    lv_obj_set_style_radius(s_busyBar, CP_S(2), LV_PART_INDICATOR);
     lv_obj_set_style_anim_duration(s_busyBar, 0, 0);
     lv_obj_add_flag(s_busy, LV_OBJ_FLAG_HIDDEN);
 }
@@ -969,7 +970,7 @@ void ask_name()
     if (s_kitTrack < 0 && name.size() > 4) name.resize(name.size() - 4);
     for (auto& c : name) c = (char)toupper((unsigned char)c);
     open_overlay(s_savePerf ? "User kit name (PERF)" : "Slice kit name (SLICE)");
-    lv_obj_set_style_pad_row(s_overlay, 2, 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(2), 0);
     s_nameArea = lv_textarea_create(s_overlay);
     lv_textarea_set_one_line(s_nameArea, true);
     lv_textarea_set_max_length(s_nameArea, 32);
@@ -1442,9 +1443,9 @@ void tick_cb(lv_timer_t*)
 
 void style_button(lv_obj_t* b, int32_t w, int32_t h)
 {
-    lv_obj_set_size(b, w, h);
+    lv_obj_set_size(b, CP_S(w), CP_S(h));
     lv_obj_set_style_pad_all(b, 0, 0);
-    lv_obj_set_style_radius(b, 6, 0);
+    lv_obj_set_style_radius(b, CP_S(6), 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_bg_color(b, kPanel, 0);
     lv_obj_set_style_bg_color(b, kAccent, LV_STATE_EDITED);
@@ -1453,7 +1454,7 @@ void style_button(lv_obj_t* b, int32_t w, int32_t h)
     lv_obj_set_style_text_color(b, kText, 0);
     lv_obj_set_style_text_color(b, kInk, LV_STATE_EDITED);
     lv_obj_set_style_outline_color(b, kMark, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_outline_width(b, 2, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_width(b, CP_S(2), LV_STATE_FOCUS_KEY);
 }
 
 lv_obj_t* add_label(lv_obj_t* b, const char* text)
@@ -1502,10 +1503,10 @@ lv_obj_t* make_row(lv_obj_t* parent, int32_t h)
 {
     lv_obj_t* r = lv_obj_create(parent);
     lv_obj_remove_style_all(r);
-    lv_obj_set_size(r, LV_PCT(100), h);
+    lv_obj_set_size(r, LV_PCT(100), CP_S(h));
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(r, 3, 0);
+    lv_obj_set_style_pad_column(r, CP_S(3), 0);
     lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
     return r;
 }
@@ -1534,14 +1535,14 @@ void fx_cb(lv_event_t*)
     if (s_overlay || busy_working() || s_fxPending || s_loading) return;
     if (s_file.empty()) { set_text(s_info, info::kFxNeedsTake); return; }
     open_overlay("FX on the sliced loop");
-    lv_obj_set_style_pad_row(s_overlay, 5, 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(5), 0);
     lv_obj_t* r1 = make_row(s_overlay, 28);
     s_fxPitchBtn = in_overlay(make_editable(r1, 150, "", fx_pitch_cb));
     s_fxLpBtn = in_overlay(make_editable(r1, 150, "", fx_lp_cb));
     lv_obj_t* r2 = make_row(s_overlay, 28);
     s_fxHpBtn = in_overlay(make_editable(r2, 150, "", fx_hp_cb));
     s_fxNormBtn = in_overlay(make_button(r2, 150, "", fx_norm_cb));
-    for (lv_obj_t* b : {s_fxPitchBtn, s_fxLpBtn, s_fxHpBtn, s_fxNormBtn}) lv_obj_set_height(b, 28);
+    for (lv_obj_t* b : {s_fxPitchBtn, s_fxLpBtn, s_fxHpBtn, s_fxNormBtn}) lv_obj_set_height(b, CP_S(28));
 
     lv_obj_t* note = lv_label_create(s_overlay);
     lv_obj_set_style_text_font(note, &lv_font_montserrat_10, 0);
@@ -1553,7 +1554,7 @@ void fx_cb(lv_event_t*)
     s_fxInfo = lv_label_create(s_overlay);
     lv_obj_set_style_text_font(s_fxInfo, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(s_fxInfo, kText, 0);
-    lv_obj_set_size(s_fxInfo, LV_PCT(100), 12);
+    lv_obj_set_size(s_fxInfo, LV_PCT(100), CP_S(12));
     lv_label_set_long_mode(s_fxInfo, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_fxInfo, "APPLY: a copy beside the file; the slices move onto it.");
 
@@ -1563,7 +1564,7 @@ void fx_cb(lv_event_t*)
     lv_obj_set_style_bg_color(apply, kAccent, 0);
     lv_obj_set_style_text_color(apply, kInk, 0);
     in_overlay(make_button(act, 96, LV_SYMBOL_CLOSE " CLOSE", [](lv_event_t*) { close_overlay(); }));
-    for (uint32_t i = 0; i < lv_obj_get_child_count(act); ++i) lv_obj_set_height(lv_obj_get_child(act, (int32_t)i), 28);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(act); ++i) lv_obj_set_height(lv_obj_get_child(act, (int32_t)i), CP_S(28));
 #ifdef SLI_USE_ENCODER
     if (s_overlayGroup) lv_group_focus_obj(s_fxPitchBtn);
 #endif
@@ -1589,8 +1590,8 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_style_bg_color(s_root, kBg, 0);
     lv_obj_set_style_border_width(s_root, 0, 0);
     lv_obj_set_style_radius(s_root, 0, 0);
-    lv_obj_set_style_pad_all(s_root, 5, 0);
-    lv_obj_set_style_pad_row(s_root, 4, 0);
+    lv_obj_set_style_pad_all(s_root, CP_S(5), 0);
+    lv_obj_set_style_pad_row(s_root, CP_S(4), 0);
     lv_obj_set_flex_flow(s_root, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -1607,9 +1608,9 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     s_top = top;
     /* Not in the encoder's group: a finger on it leaves MOVE being turned. */
     s_fastBtn = lv_button_create(s_root);
-    lv_obj_set_size(s_fastBtn, LV_PCT(100), 22);
+    lv_obj_set_size(s_fastBtn, LV_PCT(100), CP_S(22));
     lv_obj_set_style_pad_all(s_fastBtn, 0, 0);
-    lv_obj_set_style_radius(s_fastBtn, 6, 0);
+    lv_obj_set_style_radius(s_fastBtn, CP_S(6), 0);
     lv_obj_set_style_shadow_width(s_fastBtn, 0, 0);
     lv_obj_set_style_bg_color(s_fastBtn, kPanel, 0);
     lv_obj_set_style_bg_color(s_fastBtn, kAccent, LV_STATE_PRESSED);
@@ -1626,8 +1627,8 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_flex_grow(s_wave, 1);
     lv_obj_set_style_bg_color(s_wave, kPanel, 0);
     lv_obj_set_style_bg_opa(s_wave, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_wave, 6, 0);
-    lv_obj_set_style_pad_all(s_wave, 3, 0);
+    lv_obj_set_style_radius(s_wave, CP_S(6), 0);
+    lv_obj_set_style_pad_all(s_wave, CP_S(3), 0);
     lv_obj_remove_flag(s_wave, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_wave, wave_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
     lv_obj_add_event_cb(s_wave, wave_drag_cb, LV_EVENT_PRESSED, nullptr);
@@ -1641,7 +1642,7 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_style_text_font(s_info, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(s_info, kDim, 0);
     lv_label_set_long_mode(s_info, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(s_info, LV_PCT(100), 12);     // one line: a long one ends in dots, the picture keeps its height
+    lv_obj_set_size(s_info, LV_PCT(100), CP_S(12));     // one line: a long one ends in dots, the picture keeps its height
     lv_label_set_text(s_info, "");
 
     lv_obj_t* tools_row = make_row(s_root, 24);
