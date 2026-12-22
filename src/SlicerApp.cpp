@@ -1447,8 +1447,7 @@ void style_button(lv_obj_t* b, int32_t w, int32_t h)
      * label takes the colour from it -- dark on the accent while turned. */
     lv_obj_set_style_text_color(b, kText, 0);
     lv_obj_set_style_text_color(b, kInk, LV_STATE_EDITED);
-    lv_obj_set_style_outline_color(b, kMark, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_outline_width(b, CP_S(2), LV_STATE_FOCUS_KEY);
+    crosspad_gui::nav_focus_ring(b, kMark);
 }
 
 lv_obj_t* add_label(lv_obj_t* b, const char* text)
