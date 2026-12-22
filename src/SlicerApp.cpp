@@ -45,6 +45,8 @@
  */
 
 #include "crosspad-slicer/SlicerApp.hpp"
+#include "crosspad-gui/design/cp_scale.h"
+#include "crosspad-gui/components/nav_group.h"
 
 #if __has_include("pc_stubs/PcApp.hpp")
   #include "pc_stubs/PcApp.hpp"
@@ -68,6 +70,7 @@
 #include "crosspad-gui/components/power_gesture.h"
 #include "crosspad-gui/components/touch_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
+#include "crosspad-gui/components/wave_shape.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
 #include "crosspad-gui/components/encoder_accel.h"
 #include "crosspad-gui/components/file_explorer.h"
@@ -87,13 +90,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-
-#ifdef ESP_PLATFORM
-extern "C" {
-  extern lv_indev_t* indev_encoderTop;
-}
-#define SLI_USE_ENCODER 1
-#endif
 
 namespace {
 
@@ -182,6 +178,7 @@ constexpr uint16_t kAttacks[] = {0, 1, 2, 5, 10, 15, 20, 30, 50, 75, 100, 150, 2
 int      s_atk = 0;                      // index into kAttacks
 int      s_semis = 0;                    // the loop transposed, varispeed
 crosspad::WaveOverview s_ov;             // the picture drawn: the loop, or a zoom
+crosspad_gui::WaveShape s_shape;         // and as a larger display draws it
 std::vector<uint8_t> s_env;              // the loop's envelope, for HITS
 uint32_t s_envHop = 0, s_envStart = 0;
 bool     s_loading = false;
@@ -225,11 +222,8 @@ bool     s_chopping = false;             // FREE: the loop is playing and pads c
 bool     s_playing = false;              // PLAY: the whole loop, looped
 int32_t  s_headX = -1;                   // playhead column as drawn, -1 = none
 
-#ifdef SLI_USE_ENCODER
 lv_group_t* s_encGroup = nullptr;
-lv_group_t* s_prevEncGroup = nullptr;
 lv_group_t* s_overlayGroup = nullptr;
-#endif
 
 uint32_t slice_end(int i)
 {
@@ -256,7 +250,7 @@ namespace info = slicer_info;   // the info line's sentences (InfoLine.hpp), eac
 void say_named(const char* line, const std::string& name)
 {
     if (!s_info) return;
-    const int32_t w = lv_obj_get_content_width(s_info);   // 0 until the screen is laid out
+    const int32_t w = cp_unscale(lv_obj_get_content_width(s_info));   // 0 until the screen is laid out
     set_text(s_info, info::with_name(line, name, w > 0 ? w : info::kWidth).c_str());
 }
 
@@ -301,11 +295,21 @@ void SlicerPadLogic::onActivate(crosspad::PadManager&) { paint_pads(); }
 
 // ── the picture ────────────────────────────────────────────────────────────
 
+/// Columns to ask a picture for: kCols, or on a display finer than the
+/// CrossPad's one per pixel of the box it is drawn in.
+uint16_t view_cols()
+{
+    if (cp_ui_scale() <= 1.0f || !s_wave) return kCols;
+    lv_obj_update_layout(s_wave);
+    const int32_t w = lv_obj_get_content_width(s_wave);
+    return w > 0 ? (uint16_t)std::min<int32_t>(w, 4096) : kCols;
+}
+
 void request_view(uint32_t a, uint32_t b)
 {
     auto* st = tools();
     if (!st || s_file.empty()) return;
-    if (st->requestOverview(s_file, a, b, kCols)) {
+    if (st->requestOverview(s_file, a, b, view_cols())) {
         s_ovPending = true;
         s_viewWanted = false;
     } else {
@@ -385,7 +389,11 @@ void wave_draw_cb(lv_event_t* e)
     }
     const size_t cols = s_ov.lo.size();
     const uint32_t selA = s_starts.empty() ? 0 : s_starts[s_sel], selB = s_starts.empty() ? 0 : slice_end(s_sel);
-    for (size_t c = 0; c < cols; ++c) {
+    if (cp_ui_scale() > 1.0f && s_ov.hi16.size() == cols && s_ov.lo16.size() == cols) {
+        s_shape.set({box.x1, top, box.x2, box.y2}, s_ov.lo16, s_ov.hi16);
+        s_shape.draw(layer, box.x1, box.x2, kWave);
+        if (selB > a && selA < s_ov.end) s_shape.draw(layer, xOf(selA), xOf(selB) - 1, kWaveSel);
+    } else for (size_t c = 0; c < cols; ++c) {
         const int32_t x = box.x1 + (int32_t)(c * w / cols);
         const uint32_t f = a + (uint32_t)((uint64_t)c * len / cols);
         const int32_t y1 = mid - (int32_t)s_ov.hi[c] * half / 128;
@@ -783,11 +791,7 @@ void del_cb(lv_event_t*)
 void close_overlay()
 {
     if (!s_overlay) return;
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop && s_encGroup) lv_indev_set_group(indev_encoderTop, s_encGroup);
-    lv_group_delete_deferred(s_overlayGroup);     // the click that closed it is still being read
-    s_overlayGroup = nullptr;
-#endif
+    crosspad_gui::nav_group_close(s_overlayGroup);
     lv_obj_delete_async(s_overlay);
     s_overlay = nullptr;
     s_nameArea = nullptr;
@@ -803,13 +807,10 @@ void open_overlay(const char* title)
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_FLOATING);
     lv_obj_set_style_bg_color(s_overlay, kBg, 0);
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_all(s_overlay, 6, 0);
-    lv_obj_set_style_pad_row(s_overlay, 3, 0);
+    lv_obj_set_style_pad_all(s_overlay, CP_S(6), 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(3), 0);
     lv_obj_set_flex_flow(s_overlay, LV_FLEX_FLOW_COLUMN);
-#ifdef SLI_USE_ENCODER
-    s_overlayGroup = lv_group_create();
-    if (indev_encoderTop) lv_indev_set_group(indev_encoderTop, s_overlayGroup);
-#endif
+    s_overlayGroup = crosspad_gui::nav_group_open();
     lv_obj_t* t = lv_label_create(s_overlay);
     lv_obj_set_style_text_color(t, kText, 0);
     lv_label_set_text(t, title);
@@ -883,15 +884,15 @@ void busy_build()
     s_busy = lv_obj_create(s_wave);
     lv_obj_remove_style_all(s_busy);
     lv_obj_set_size(s_busy, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(s_busy, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_align(s_busy, LV_ALIGN_TOP_MID, 0, CP_S(2));
     lv_obj_set_style_bg_color(s_busy, kBg, 0);
     lv_obj_set_style_bg_opa(s_busy, LV_OPA_90, 0);
-    lv_obj_set_style_radius(s_busy, 4, 0);
+    lv_obj_set_style_radius(s_busy, CP_S(4), 0);
     lv_obj_set_style_border_color(s_busy, kAccent, 0);
-    lv_obj_set_style_border_width(s_busy, 1, 0);
-    lv_obj_set_style_pad_hor(s_busy, 6, 0);
-    lv_obj_set_style_pad_ver(s_busy, 3, 0);
-    lv_obj_set_style_pad_row(s_busy, 2, 0);
+    lv_obj_set_style_border_width(s_busy, CP_S(1), 0);
+    lv_obj_set_style_pad_hor(s_busy, CP_S(6), 0);
+    lv_obj_set_style_pad_ver(s_busy, CP_S(3), 0);
+    lv_obj_set_style_pad_row(s_busy, CP_S(2), 0);
     lv_obj_set_flex_flow(s_busy, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_busy, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(s_busy, LV_OBJ_FLAG_SCROLLABLE);
@@ -901,13 +902,13 @@ void busy_build()
     lv_obj_set_style_text_color(s_busyText, kAccent, 0);
     lv_label_set_text(s_busyText, "");
     s_busyBar = lv_bar_create(s_busy);
-    lv_obj_set_size(s_busyBar, LV_PCT(100), 3);
+    lv_obj_set_size(s_busyBar, LV_PCT(100), CP_S(3));
     lv_bar_set_range(s_busyBar, 0, 100);
     lv_obj_set_style_bg_color(s_busyBar, kDim, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_busyBar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_busyBar, kAccent, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s_busyBar, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_busyBar, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_busyBar, CP_S(2), LV_PART_MAIN);
+    lv_obj_set_style_radius(s_busyBar, CP_S(2), LV_PART_INDICATOR);
     lv_obj_set_style_anim_duration(s_busyBar, 0, 0);
     lv_obj_add_flag(s_busy, LV_OBJ_FLAG_HIDDEN);
 }
@@ -969,7 +970,7 @@ void ask_name()
     if (s_kitTrack < 0 && name.size() > 4) name.resize(name.size() - 4);
     for (auto& c : name) c = (char)toupper((unsigned char)c);
     open_overlay(s_savePerf ? "User kit name (PERF)" : "Slice kit name (SLICE)");
-    lv_obj_set_style_pad_row(s_overlay, 2, 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(2), 0);
     s_nameArea = lv_textarea_create(s_overlay);
     lv_textarea_set_one_line(s_nameArea, true);
     lv_textarea_set_max_length(s_nameArea, 32);
@@ -981,13 +982,11 @@ void ask_name()
     lv_keyboard_set_textarea(kb, s_nameArea);
     lv_obj_add_event_cb(kb, name_done_cb, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(kb, name_done_cb, LV_EVENT_CANCEL, nullptr);
-#ifdef SLI_USE_ENCODER
     if (s_overlayGroup) {
         lv_group_add_obj(s_overlayGroup, kb);
         lv_group_focus_obj(kb);
         lv_group_set_editing(s_overlayGroup, true);
     }
-#endif
     show_buttons();
 }
 
@@ -1019,9 +1018,7 @@ void save_cb(lv_event_t*)
         {"Cancel", UI_MODAL_BUTTON_NORMAL},
     };
     lv_group_t* back = nullptr;
-#ifdef SLI_USE_ENCODER
     back = s_encGroup;
-#endif
     s_kindDialog = ui_modal_choice("Save the slices",
                                    "User kit: in PERF, every slice cut into its own WAV, as a kit.\n"
                                    "Slice kit: in SLICE, the loop once, a region a pad.",
@@ -1234,9 +1231,7 @@ bool back_handler(lv_obj_t*)
     if (s_overlay) { close_overlay(); return true; }
     if (s_editParam != Edit::None || s_editSel != Edit::None || s_editMove != Edit::None ||
         s_editAtk != Edit::None || s_editPitch != Edit::None) {
-#ifdef SLI_USE_ENCODER
         if (s_encGroup) lv_group_set_editing(s_encGroup, false);
-#endif
         if (s_editMove == Edit::Fine) request_view(s_regA, s_regB);
         const bool moved = s_editMove != Edit::None;
         s_editParam = s_editSel = s_editMove = s_editAtk = s_editPitch = Edit::None;
@@ -1442,9 +1437,9 @@ void tick_cb(lv_timer_t*)
 
 void style_button(lv_obj_t* b, int32_t w, int32_t h)
 {
-    lv_obj_set_size(b, w, h);
+    lv_obj_set_size(b, CP_S(w), CP_S(h));
     lv_obj_set_style_pad_all(b, 0, 0);
-    lv_obj_set_style_radius(b, 6, 0);
+    lv_obj_set_style_radius(b, CP_S(6), 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_bg_color(b, kPanel, 0);
     lv_obj_set_style_bg_color(b, kAccent, LV_STATE_EDITED);
@@ -1452,8 +1447,7 @@ void style_button(lv_obj_t* b, int32_t w, int32_t h)
      * label takes the colour from it -- dark on the accent while turned. */
     lv_obj_set_style_text_color(b, kText, 0);
     lv_obj_set_style_text_color(b, kInk, LV_STATE_EDITED);
-    lv_obj_set_style_outline_color(b, kMark, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_outline_width(b, 2, LV_STATE_FOCUS_KEY);
+    crosspad_gui::nav_focus_ring(b, kMark);
 }
 
 lv_obj_t* add_label(lv_obj_t* b, const char* text)
@@ -1469,11 +1463,7 @@ lv_obj_t* add_label(lv_obj_t* b, const char* text)
 
 void add_to_group(lv_obj_t* b)
 {
-#ifdef SLI_USE_ENCODER
     if (s_encGroup) lv_group_add_obj(s_encGroup, b);
-#else
-    (void)b;
-#endif
 }
 
 lv_obj_t* make_button(lv_obj_t* parent, int32_t w, const char* text, lv_event_cb_t cb, void* ud = nullptr)
@@ -1502,10 +1492,10 @@ lv_obj_t* make_row(lv_obj_t* parent, int32_t h)
 {
     lv_obj_t* r = lv_obj_create(parent);
     lv_obj_remove_style_all(r);
-    lv_obj_set_size(r, LV_PCT(100), h);
+    lv_obj_set_size(r, LV_PCT(100), CP_S(h));
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(r, 3, 0);
+    lv_obj_set_style_pad_column(r, CP_S(3), 0);
     lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
     return r;
 }
@@ -1521,10 +1511,8 @@ void snap_cb(lv_event_t*)
 /// @p b out of the screen's ring and into the window's.
 lv_obj_t* in_overlay(lv_obj_t* b)
 {
-#ifdef SLI_USE_ENCODER
     lv_group_remove_obj(b);
     if (s_overlayGroup) lv_group_add_obj(s_overlayGroup, b);
-#endif
     return b;
 }
 
@@ -1534,14 +1522,14 @@ void fx_cb(lv_event_t*)
     if (s_overlay || busy_working() || s_fxPending || s_loading) return;
     if (s_file.empty()) { set_text(s_info, info::kFxNeedsTake); return; }
     open_overlay("FX on the sliced loop");
-    lv_obj_set_style_pad_row(s_overlay, 5, 0);
+    lv_obj_set_style_pad_row(s_overlay, CP_S(5), 0);
     lv_obj_t* r1 = make_row(s_overlay, 28);
     s_fxPitchBtn = in_overlay(make_editable(r1, 150, "", fx_pitch_cb));
     s_fxLpBtn = in_overlay(make_editable(r1, 150, "", fx_lp_cb));
     lv_obj_t* r2 = make_row(s_overlay, 28);
     s_fxHpBtn = in_overlay(make_editable(r2, 150, "", fx_hp_cb));
     s_fxNormBtn = in_overlay(make_button(r2, 150, "", fx_norm_cb));
-    for (lv_obj_t* b : {s_fxPitchBtn, s_fxLpBtn, s_fxHpBtn, s_fxNormBtn}) lv_obj_set_height(b, 28);
+    for (lv_obj_t* b : {s_fxPitchBtn, s_fxLpBtn, s_fxHpBtn, s_fxNormBtn}) lv_obj_set_height(b, CP_S(28));
 
     lv_obj_t* note = lv_label_create(s_overlay);
     lv_obj_set_style_text_font(note, &lv_font_montserrat_10, 0);
@@ -1553,7 +1541,7 @@ void fx_cb(lv_event_t*)
     s_fxInfo = lv_label_create(s_overlay);
     lv_obj_set_style_text_font(s_fxInfo, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(s_fxInfo, kText, 0);
-    lv_obj_set_size(s_fxInfo, LV_PCT(100), 12);
+    lv_obj_set_size(s_fxInfo, LV_PCT(100), CP_S(12));
     lv_label_set_long_mode(s_fxInfo, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_fxInfo, "APPLY: a copy beside the file; the slices move onto it.");
 
@@ -1563,10 +1551,8 @@ void fx_cb(lv_event_t*)
     lv_obj_set_style_bg_color(apply, kAccent, 0);
     lv_obj_set_style_text_color(apply, kInk, 0);
     in_overlay(make_button(act, 96, LV_SYMBOL_CLOSE " CLOSE", [](lv_event_t*) { close_overlay(); }));
-    for (uint32_t i = 0; i < lv_obj_get_child_count(act); ++i) lv_obj_set_height(lv_obj_get_child(act, (int32_t)i), 28);
-#ifdef SLI_USE_ENCODER
+    for (uint32_t i = 0; i < lv_obj_get_child_count(act); ++i) lv_obj_set_height(lv_obj_get_child(act, (int32_t)i), CP_S(28));
     if (s_overlayGroup) lv_group_focus_obj(s_fxPitchBtn);
-#endif
     show_fx();
 }
 
@@ -1574,11 +1560,7 @@ void fx_cb(lv_event_t*)
 
 lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
 {
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop) s_prevEncGroup = lv_indev_get_group(indev_encoderTop);
-    if (!s_encGroup) s_encGroup = lv_group_create();
-    if (indev_encoderTop) lv_indev_set_group(indev_encoderTop, s_encGroup);
-#endif
+    s_encGroup = crosspad_gui::nav_group_open();
     if (!s_padLogic) {
         s_padLogic = std::make_shared<SlicerPadLogic>();
         crosspad::getPadManager().registerPadLogic("Slicer", s_padLogic);
@@ -1589,8 +1571,8 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_style_bg_color(s_root, kBg, 0);
     lv_obj_set_style_border_width(s_root, 0, 0);
     lv_obj_set_style_radius(s_root, 0, 0);
-    lv_obj_set_style_pad_all(s_root, 5, 0);
-    lv_obj_set_style_pad_row(s_root, 4, 0);
+    lv_obj_set_style_pad_all(s_root, CP_S(5), 0);
+    lv_obj_set_style_pad_row(s_root, CP_S(4), 0);
     lv_obj_set_flex_flow(s_root, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -1607,9 +1589,9 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     s_top = top;
     /* Not in the encoder's group: a finger on it leaves MOVE being turned. */
     s_fastBtn = lv_button_create(s_root);
-    lv_obj_set_size(s_fastBtn, LV_PCT(100), 22);
+    lv_obj_set_size(s_fastBtn, LV_PCT(100), CP_S(22));
     lv_obj_set_style_pad_all(s_fastBtn, 0, 0);
-    lv_obj_set_style_radius(s_fastBtn, 6, 0);
+    lv_obj_set_style_radius(s_fastBtn, CP_S(6), 0);
     lv_obj_set_style_shadow_width(s_fastBtn, 0, 0);
     lv_obj_set_style_bg_color(s_fastBtn, kPanel, 0);
     lv_obj_set_style_bg_color(s_fastBtn, kAccent, LV_STATE_PRESSED);
@@ -1626,8 +1608,8 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_flex_grow(s_wave, 1);
     lv_obj_set_style_bg_color(s_wave, kPanel, 0);
     lv_obj_set_style_bg_opa(s_wave, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_wave, 6, 0);
-    lv_obj_set_style_pad_all(s_wave, 3, 0);
+    lv_obj_set_style_radius(s_wave, CP_S(6), 0);
+    lv_obj_set_style_pad_all(s_wave, CP_S(3), 0);
     lv_obj_remove_flag(s_wave, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_wave, wave_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
     lv_obj_add_event_cb(s_wave, wave_drag_cb, LV_EVENT_PRESSED, nullptr);
@@ -1641,7 +1623,7 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     lv_obj_set_style_text_font(s_info, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(s_info, kDim, 0);
     lv_label_set_long_mode(s_info, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(s_info, LV_PCT(100), 12);     // one line: a long one ends in dots, the picture keeps its height
+    lv_obj_set_size(s_info, LV_PCT(100), CP_S(12));     // one line: a long one ends in dots, the picture keeps its height
     lv_label_set_text(s_info, "");
 
     lv_obj_t* tools_row = make_row(s_root, 24);
@@ -1671,25 +1653,17 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     show_buttons();
     show_info();
 
-#ifdef SLI_USE_ENCODER
     if (s_encGroup) lv_group_focus_obj(s_selBtn);
-#endif
     s_timer = lv_timer_create(tick_cb, kTickMs, nullptr);
 
     if (app) {
         app->setOnBack(back_handler);
         app->setOnShow([](lv_obj_t*) {
             if (s_timer) lv_timer_resume(s_timer);
-#ifdef SLI_USE_ENCODER
-            if (indev_encoderTop && s_encGroup) lv_indev_set_group(indev_encoderTop, s_encGroup);
-#endif
         });
         app->setOnHide([](lv_obj_t*) {
             if (s_timer) lv_timer_pause(s_timer);
             if (auto* st = tools()) st->stopPreview();
-#ifdef SLI_USE_ENCODER
-            if (indev_encoderTop && s_prevEncGroup) lv_indev_restore_group(indev_encoderTop, s_prevEncGroup);
-#endif
         });
     }
     return s_root;
@@ -1703,9 +1677,7 @@ void Slicer_destroy(lv_obj_t* root)
     }
     if (auto* st = tools()) st->stopPreview();
     if (s_kindDialog) ui_modal_confirm_dismiss(s_kindDialog, false);   // on the top layer: it outlives the app
-#ifdef SLI_USE_ENCODER
-    if (s_overlayGroup) { lv_group_delete(s_overlayGroup); s_overlayGroup = nullptr; }
-#endif
+    crosspad_gui::nav_group_close(s_overlayGroup);
     s_overlay = s_nameArea = nullptr;
     s_root = s_wave = s_fileBtn = s_modeBtn = s_paramBtn = s_pitchBtn = s_playBtn = s_selBtn = s_moveBtn = s_atkBtn =
         s_snapBtn = s_info = s_top = s_fastBtn = nullptr;
@@ -1720,14 +1692,7 @@ void Slicer_destroy(lv_obj_t* root)
     s_editParam = s_editSel = s_editMove = s_editAtk = s_editPitch = Edit::None;
     s_headX = -1;
 
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop && s_prevEncGroup) lv_indev_restore_group(indev_encoderTop, s_prevEncGroup);
-    if (s_encGroup) {
-        lv_group_delete(s_encGroup);
-        s_encGroup = nullptr;
-    }
-    s_prevEncGroup = nullptr;
-#endif
+    crosspad_gui::nav_group_close(s_encGroup);
     if (root) lv_obj_delete_async(root);
 }
 
