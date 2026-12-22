@@ -46,6 +46,7 @@
 
 #include "crosspad-slicer/SlicerApp.hpp"
 #include "crosspad-gui/design/cp_scale.h"
+#include "crosspad-gui/components/nav_group.h"
 
 #if __has_include("pc_stubs/PcApp.hpp")
   #include "pc_stubs/PcApp.hpp"
@@ -89,13 +90,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-
-#ifdef ESP_PLATFORM
-extern "C" {
-  extern lv_indev_t* indev_encoderTop;
-}
-#define SLI_USE_ENCODER 1
-#endif
 
 namespace {
 
@@ -228,11 +222,8 @@ bool     s_chopping = false;             // FREE: the loop is playing and pads c
 bool     s_playing = false;              // PLAY: the whole loop, looped
 int32_t  s_headX = -1;                   // playhead column as drawn, -1 = none
 
-#ifdef SLI_USE_ENCODER
 lv_group_t* s_encGroup = nullptr;
-lv_group_t* s_prevEncGroup = nullptr;
 lv_group_t* s_overlayGroup = nullptr;
-#endif
 
 uint32_t slice_end(int i)
 {
@@ -800,11 +791,7 @@ void del_cb(lv_event_t*)
 void close_overlay()
 {
     if (!s_overlay) return;
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop && s_encGroup) lv_indev_set_group(indev_encoderTop, s_encGroup);
-    lv_group_delete_deferred(s_overlayGroup);     // the click that closed it is still being read
-    s_overlayGroup = nullptr;
-#endif
+    crosspad_gui::nav_group_close(s_overlayGroup);
     lv_obj_delete_async(s_overlay);
     s_overlay = nullptr;
     s_nameArea = nullptr;
@@ -823,10 +810,7 @@ void open_overlay(const char* title)
     lv_obj_set_style_pad_all(s_overlay, CP_S(6), 0);
     lv_obj_set_style_pad_row(s_overlay, CP_S(3), 0);
     lv_obj_set_flex_flow(s_overlay, LV_FLEX_FLOW_COLUMN);
-#ifdef SLI_USE_ENCODER
-    s_overlayGroup = lv_group_create();
-    if (indev_encoderTop) lv_indev_set_group(indev_encoderTop, s_overlayGroup);
-#endif
+    s_overlayGroup = crosspad_gui::nav_group_open();
     lv_obj_t* t = lv_label_create(s_overlay);
     lv_obj_set_style_text_color(t, kText, 0);
     lv_label_set_text(t, title);
@@ -998,13 +982,11 @@ void ask_name()
     lv_keyboard_set_textarea(kb, s_nameArea);
     lv_obj_add_event_cb(kb, name_done_cb, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(kb, name_done_cb, LV_EVENT_CANCEL, nullptr);
-#ifdef SLI_USE_ENCODER
     if (s_overlayGroup) {
         lv_group_add_obj(s_overlayGroup, kb);
         lv_group_focus_obj(kb);
         lv_group_set_editing(s_overlayGroup, true);
     }
-#endif
     show_buttons();
 }
 
@@ -1036,9 +1018,7 @@ void save_cb(lv_event_t*)
         {"Cancel", UI_MODAL_BUTTON_NORMAL},
     };
     lv_group_t* back = nullptr;
-#ifdef SLI_USE_ENCODER
     back = s_encGroup;
-#endif
     s_kindDialog = ui_modal_choice("Save the slices",
                                    "User kit: in PERF, every slice cut into its own WAV, as a kit.\n"
                                    "Slice kit: in SLICE, the loop once, a region a pad.",
@@ -1251,9 +1231,7 @@ bool back_handler(lv_obj_t*)
     if (s_overlay) { close_overlay(); return true; }
     if (s_editParam != Edit::None || s_editSel != Edit::None || s_editMove != Edit::None ||
         s_editAtk != Edit::None || s_editPitch != Edit::None) {
-#ifdef SLI_USE_ENCODER
         if (s_encGroup) lv_group_set_editing(s_encGroup, false);
-#endif
         if (s_editMove == Edit::Fine) request_view(s_regA, s_regB);
         const bool moved = s_editMove != Edit::None;
         s_editParam = s_editSel = s_editMove = s_editAtk = s_editPitch = Edit::None;
@@ -1486,11 +1464,7 @@ lv_obj_t* add_label(lv_obj_t* b, const char* text)
 
 void add_to_group(lv_obj_t* b)
 {
-#ifdef SLI_USE_ENCODER
     if (s_encGroup) lv_group_add_obj(s_encGroup, b);
-#else
-    (void)b;
-#endif
 }
 
 lv_obj_t* make_button(lv_obj_t* parent, int32_t w, const char* text, lv_event_cb_t cb, void* ud = nullptr)
@@ -1538,10 +1512,8 @@ void snap_cb(lv_event_t*)
 /// @p b out of the screen's ring and into the window's.
 lv_obj_t* in_overlay(lv_obj_t* b)
 {
-#ifdef SLI_USE_ENCODER
     lv_group_remove_obj(b);
     if (s_overlayGroup) lv_group_add_obj(s_overlayGroup, b);
-#endif
     return b;
 }
 
@@ -1581,9 +1553,7 @@ void fx_cb(lv_event_t*)
     lv_obj_set_style_text_color(apply, kInk, 0);
     in_overlay(make_button(act, 96, LV_SYMBOL_CLOSE " CLOSE", [](lv_event_t*) { close_overlay(); }));
     for (uint32_t i = 0; i < lv_obj_get_child_count(act); ++i) lv_obj_set_height(lv_obj_get_child(act, (int32_t)i), CP_S(28));
-#ifdef SLI_USE_ENCODER
     if (s_overlayGroup) lv_group_focus_obj(s_fxPitchBtn);
-#endif
     show_fx();
 }
 
@@ -1591,11 +1561,7 @@ void fx_cb(lv_event_t*)
 
 lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
 {
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop) s_prevEncGroup = lv_indev_get_group(indev_encoderTop);
-    if (!s_encGroup) s_encGroup = lv_group_create();
-    if (indev_encoderTop) lv_indev_set_group(indev_encoderTop, s_encGroup);
-#endif
+    s_encGroup = crosspad_gui::nav_group_open();
     if (!s_padLogic) {
         s_padLogic = std::make_shared<SlicerPadLogic>();
         crosspad::getPadManager().registerPadLogic("Slicer", s_padLogic);
@@ -1688,25 +1654,17 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
     show_buttons();
     show_info();
 
-#ifdef SLI_USE_ENCODER
     if (s_encGroup) lv_group_focus_obj(s_selBtn);
-#endif
     s_timer = lv_timer_create(tick_cb, kTickMs, nullptr);
 
     if (app) {
         app->setOnBack(back_handler);
         app->setOnShow([](lv_obj_t*) {
             if (s_timer) lv_timer_resume(s_timer);
-#ifdef SLI_USE_ENCODER
-            if (indev_encoderTop && s_encGroup) lv_indev_set_group(indev_encoderTop, s_encGroup);
-#endif
         });
         app->setOnHide([](lv_obj_t*) {
             if (s_timer) lv_timer_pause(s_timer);
             if (auto* st = tools()) st->stopPreview();
-#ifdef SLI_USE_ENCODER
-            if (indev_encoderTop && s_prevEncGroup) lv_indev_restore_group(indev_encoderTop, s_prevEncGroup);
-#endif
         });
     }
     return s_root;
@@ -1720,9 +1678,7 @@ void Slicer_destroy(lv_obj_t* root)
     }
     if (auto* st = tools()) st->stopPreview();
     if (s_kindDialog) ui_modal_confirm_dismiss(s_kindDialog, false);   // on the top layer: it outlives the app
-#ifdef SLI_USE_ENCODER
-    if (s_overlayGroup) { lv_group_delete(s_overlayGroup); s_overlayGroup = nullptr; }
-#endif
+    crosspad_gui::nav_group_close(s_overlayGroup);
     s_overlay = s_nameArea = nullptr;
     s_root = s_wave = s_fileBtn = s_modeBtn = s_paramBtn = s_pitchBtn = s_playBtn = s_selBtn = s_moveBtn = s_atkBtn =
         s_snapBtn = s_info = s_top = s_fastBtn = nullptr;
@@ -1737,14 +1693,7 @@ void Slicer_destroy(lv_obj_t* root)
     s_editParam = s_editSel = s_editMove = s_editAtk = s_editPitch = Edit::None;
     s_headX = -1;
 
-#ifdef SLI_USE_ENCODER
-    if (indev_encoderTop && s_prevEncGroup) lv_indev_restore_group(indev_encoderTop, s_prevEncGroup);
-    if (s_encGroup) {
-        lv_group_delete(s_encGroup);
-        s_encGroup = nullptr;
-    }
-    s_prevEncGroup = nullptr;
-#endif
+    crosspad_gui::nav_group_close(s_encGroup);
     if (root) lv_obj_delete_async(root);
 }
 
