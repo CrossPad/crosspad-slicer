@@ -163,6 +163,7 @@ lv_obj_t* s_snapBtn = nullptr;
 lv_obj_t* s_info = nullptr;
 lv_obj_t* s_overlay = nullptr;
 lv_obj_t* s_nameArea = nullptr;
+lv_obj_t* s_explorer = nullptr;          // the takes, while they are up
 lv_timer_t* s_timer = nullptr;
 
 std::string s_file;
@@ -187,6 +188,7 @@ bool     s_loading = false;
 std::string s_loadError;
 bool     s_ovPending = false, s_viewWanted = false;
 uint32_t s_wantA = 0, s_wantB = 0;
+uint32_t s_viewA = 0, s_viewB = 0;       // the part of the file last asked for
 bool     s_exportPending = false;
 bool     s_savePerf = false;                 // KIT: a User kit in PERF, not a Slice kit
 lv_obj_t* s_kindDialog = nullptr;            // KIT's question, while it is up
@@ -309,6 +311,8 @@ void request_view(uint32_t a, uint32_t b)
 {
     auto* st = tools();
     if (!st || s_file.empty()) return;
+    s_viewA = a;
+    s_viewB = b;
     if (st->requestOverview(s_file, a, b, view_cols())) {
         s_ovPending = true;
         s_viewWanted = false;
@@ -833,7 +837,10 @@ void picked_cb(lv_event_t* e)
 void file_cb(lv_event_t*)
 {
     if (s_overlay) return;
-    lv_CreateFileExplorer(s_root, FILTER_AUDIO, kRecordings, picked_cb, nullptr, "slicer");
+    s_explorer = lv_CreateFileExplorer(s_root, FILTER_AUDIO, kRecordings, picked_cb, nullptr, "slicer");
+    if (s_explorer) lv_obj_add_event_cb(s_explorer, [](lv_event_t* e) {
+        if (lv_event_get_target(e) == s_explorer) s_explorer = nullptr;
+    }, LV_EVENT_DELETE, nullptr);
 }
 
 // ── the busy box: APPLY and KIT ────────────────────────────────────────────
@@ -962,6 +969,8 @@ std::string next_kit_name(const std::string& name)
     }
 }
 
+void name_overlay(const std::string& name);
+
 /// The name, the take's own by default, for the kind KIT's question chose.
 void ask_name()
 {
@@ -969,6 +978,13 @@ void ask_name()
     std::string name = s_kitTrack >= 0 ? next_kit_name(s_kitName) : base_of(s_file);
     if (s_kitTrack < 0 && name.size() > 4) name.resize(name.size() - 4);
     for (auto& c : name) c = (char)toupper((unsigned char)c);
+    name_overlay(name);
+}
+
+/// The window that takes the name: its box holds @p name, the keyboard the
+/// encoder.
+void name_overlay(const std::string& name)
+{
     open_overlay(s_savePerf ? "User kit name (PERF)" : "Slice kit name (SLICE)");
     lv_obj_set_style_pad_row(s_overlay, CP_S(2), 0);
     s_nameArea = lv_textarea_create(s_overlay);
@@ -1000,6 +1016,8 @@ void kind_chosen(int index, void*)
     lv_async_call([](void*) { ask_name(); }, nullptr);
 }
 
+void ask_kind();
+
 /// KIT asks what to save first -- the Sampler's dialog -- then the name.
 void save_cb(lv_event_t*)
 {
@@ -1012,6 +1030,11 @@ void save_cb(lv_event_t*)
         ask_name();
         return;
     }
+    ask_kind();
+}
+
+void ask_kind()
+{
     static const ui_modal_button_t kKinds[] = {
         {"User kit", UI_MODAL_BUTTON_PRIMARY},
         {"Slice kit", UI_MODAL_BUTTON_NORMAL},
@@ -1556,6 +1579,252 @@ void fx_cb(lv_event_t*)
     show_fx();
 }
 
+// ── where it is, for a computer that shows it ──────────────────────────────
+
+/// The file as the card names it: the view's card is elsewhere.
+std::string card_path(const std::string& path)
+{
+    auto* st = tools();
+    const std::string root = st ? st->cardRoot() : std::string();
+    return !root.empty() && path.compare(0, root.size(), root) == 0 ? path.substr(root.size()) : path;
+}
+
+/// The sentences that stay until something else is said and that the screen's
+/// own state does not make. 0 = the line says none of them.
+const char* const kSaid[] = {"", info::kKitNotSaved, info::kSnapOn, info::kSnapOff, info::kFxNeedsTake};
+const char* const kFxSaid[] = {
+    "", "Cannot play now.", "Playing -- the pitch as varispeed; APPLY keeps the length.",
+    "Playing the loop through the filters.", "Nothing set -- turn PITCH or a filter, or NORMALIZE, first.",
+    "The card is busy -- press APPLY again.",
+};
+const char* const kBusyTitles[] = {"", "PROCESSING", "NORMALIZING", "SAVING KIT"};
+
+template <size_t N>
+int index_of(const char* text, const char* const (&list)[N])
+{
+    for (size_t i = 1; i < N; ++i)
+        if (std::strcmp(text, list[i]) == 0) return (int)i;
+    return 0;
+}
+
+/* The values the encoder turns: the screen's five, the FX window's three. */
+enum Turned { NoneTurned, Param, Sel, Move, Atk, Pitch, FxPitch, FxLp, FxHp };
+
+Edit* edit_of(int which)
+{
+    Edit* const edits[] = {nullptr, &s_editParam, &s_editSel, &s_editMove, &s_editAtk, &s_editPitch,
+                           &s_editFxPitch, &s_editFxLp, &s_editFxHp};
+    return edits[which];
+}
+
+int turned_now()
+{
+    for (int i = Param; i <= FxHp; ++i)
+        if (*edit_of(i) != Edit::None) return i;
+    return NoneTurned;
+}
+
+/// @p which of the values from @p first to @p last is the one turned, in the
+/// group @p g its button is in.
+void set_turned(int which, Edit stage, int first, int last, lv_group_t* g)
+{
+    lv_obj_t* const buttons[] = {nullptr, s_paramBtn, s_selBtn, s_moveBtn, s_atkBtn, s_pitchBtn,
+                                 s_fxPitchBtn, s_fxLpBtn, s_fxHpBtn};
+    if (which < first || which > last) which = NoneTurned;
+    bool same = true;
+    for (int i = first; i <= last; ++i) same = same && *edit_of(i) == (i == which ? stage : Edit::None);
+    if (same) return;
+    if (g && which && buttons[which]) lv_group_focus_obj(buttons[which]);
+    if (g) lv_group_set_editing(g, which != NoneTurned);
+    for (int i = first; i <= last; ++i) *edit_of(i) = i == which ? stage : Edit::None;
+}
+
+void close_windows()
+{
+    close_overlay();
+    if (s_kindDialog) ui_modal_confirm_dismiss(s_kindDialog, false);
+}
+
+void place(crosspad_gui::Place& p)
+{
+    enum Window { None, Kind, Name, Fx };
+    auto* st = tools();
+    if (!st) return;
+    /* The files and the name lie over everything: nothing under them is said,
+     * or there would be no room for what they hold. */
+    bool browsing = s_explorer != nullptr;
+    p.flag(browsing);
+    const crosspad_gui::FileExplorerPlace files(p);
+    const auto openFiles = [] { file_cb(nullptr); };
+    if (browsing) {
+        if (!p.arrived()) return;
+        close_windows();
+        files.show(p, openFiles);
+        return;
+    }
+
+    int window = s_kindDialog ? Kind : s_nameArea ? Name : s_fxPitchBtn && s_overlay ? Fx : None;
+    p.num(window, None, Fx);
+    if (window == Name) {
+        lv_obj_t* kb = s_nameArea ? lv_obj_get_child(s_overlay, 2) : nullptr;
+        bool perf = s_savePerf;
+        std::string name = s_nameArea ? lv_textarea_get_text(s_nameArea) : "";
+        int mode = kb ? (int)lv_keyboard_get_mode(kb) : 0;
+        int key = kb ? (int)lv_buttonmatrix_get_selected_button(kb) : 0;
+        p.flag(perf);
+        p.text(name, 32);
+        p.num(mode, 0, 7);
+        p.num(key, 0, LV_BUTTONMATRIX_BUTTON_NONE);
+        if (!p.arrived()) return;
+        files.show(p, openFiles);
+        if (s_kindDialog) ui_modal_confirm_dismiss(s_kindDialog, false);
+        if (s_nameArea && perf != s_savePerf) close_overlay();
+        s_savePerf = perf;
+        if (!s_nameArea) {
+            close_overlay();
+            name_overlay(name);
+        }
+        kb = lv_obj_get_child(s_overlay, 2);
+        if (name != lv_textarea_get_text(s_nameArea)) lv_textarea_set_text(s_nameArea, name.c_str());
+        if (mode != (int)lv_keyboard_get_mode(kb)) lv_keyboard_set_mode(kb, (lv_keyboard_mode_t)mode);
+        lv_buttonmatrix_set_selected_button(kb, (uint32_t)key);
+        return;
+    }
+
+    /* The cuts in units of 1 << shift frames: under a column of the picture,
+     * and three bytes each at most. Exact for a file of up to 20 s. */
+    int shift = 0;
+    while ((s_regB >> shift) >= (1u << 20)) ++shift;
+    std::string file = card_path(s_file);
+    p.path(file, 64);
+    p.num(shift, 0, 12);
+    int regA = (int)(s_regA >> shift), regB = (int)(s_regB >> shift);
+    int count = (int)std::min<size_t>(s_starts.size(), kPads);
+    p.num(regA, 0, (1 << 20) - 1);
+    p.num(regB, 0, (1 << 20) - 1);
+    p.num(count, 0, kPads);
+    int cuts[kPads] = {};
+    for (int i = 0, at = regA; i < count; ++i) {
+        const int own = i < (int)s_starts.size() ? (int)(s_starts[i] >> shift) : at;
+        int step = own - at;
+        p.num(step, -(1 << 19), (1 << 20) - 1);
+        at += step;
+        cuts[i] = at;
+    }
+
+    int mode = (int)s_mode, sens = s_sens, parts = s_count, atk = s_atk, semis = s_semis, sel = s_sel;
+    bool snap = s_snap, playing = s_playing, chopping = s_chopping;
+    int turned = turned_now();
+    int stage = turned ? (int)*edit_of(turned) : 0;
+    int viewA = (int)(s_viewA >> shift), viewB = (int)(s_viewB >> shift);
+    int said = s_info ? index_of(lv_label_get_text(s_info), kSaid) : 0;
+    bool drawn = !s_ov.lo.empty();
+    p.flag(drawn);
+    p.num(mode, 0, (int)Mode::Free);
+    p.num(sens, 0, 100);
+    p.num(parts, 2, crosspad::SliceMath::kMaxSlices);
+    p.num(atk, 0, (int)(sizeof(kAttacks) / sizeof(kAttacks[0])) - 1);
+    p.num(semis, -crosspad::SliceMath::kMaxSemitones, crosspad::SliceMath::kMaxSemitones);
+    p.num(sel, 0, kPads - 1);
+    p.flag(snap);
+    p.flag(playing);
+    p.flag(chopping);
+    p.num(turned, NoneTurned, FxHp);
+    p.num(stage, 0, (int)Edit::Fine);
+    p.num(viewA, 0, INT32_MAX);
+    p.num(viewB, 0, INT32_MAX);
+    p.num(said, 0, (int)(sizeof(kSaid) / sizeof(kSaid[0])) - 1);
+
+    int fxSemis = s_fx.semitones, lp = s_fxLp, hp = s_fxHp;
+    int fxSaid = s_fxInfo ? index_of(lv_label_get_text(s_fxInfo), kFxSaid) : 0;
+    bool norm = s_fxNorm;
+    int busy = s_busyOn ? index_of(s_busyTitle, kBusyTitles) : 0;
+    std::string what = busy ? s_busyWhat : std::string();
+    if (window == Fx) {
+        p.num(fxSemis, -crosspad::SliceMath::kMaxSemitones, crosspad::SliceMath::kMaxSemitones);
+        p.num(lp, 0, crosspad::kFxCutoffCount);
+        p.num(hp, -1, crosspad::kFxCutoffCount - 1);
+        p.flag(norm);
+        p.num(fxSaid, 0, (int)(sizeof(kFxSaid) / sizeof(kFxSaid[0])) - 1);
+    } else {
+        p.num(busy, 0, (int)(sizeof(kBusyTitles) / sizeof(kBusyTitles[0])) - 1);
+        if (busy) p.text(what, 14);
+    }
+    if (!p.arrived()) return;
+
+    files.show(p, openFiles);
+    const int open = s_kindDialog ? Kind : s_nameArea ? Name : s_fxPitchBtn && s_overlay ? Fx : None;
+    if (open != window) close_windows();
+    if (file != card_path(s_file)) {
+        const std::string path = file.empty() ? file : crosspad_gui::getGuiPlatform().storagePath(file);
+        if (!path.empty()) {
+            std::FILE* f = std::fopen(path.c_str(), "rb");
+            if (!f) return p.later();           // the file is still on its way here
+            std::fclose(f);
+        }
+        close_windows();                        // they were made for the other file
+        load(path, (uint32_t)regA << shift, (uint32_t)regB << shift);
+        if (path.empty()) s_loading = false;
+    }
+    /* Values of this side's own that say the same are left exact. */
+    if ((int)(s_regA >> shift) != regA) s_regA = (uint32_t)regA << shift;
+    if ((int)(s_regB >> shift) != regB) s_regB = (uint32_t)regB << shift;
+    bool other = (int)s_starts.size() != count;
+    for (int i = 0; !other && i < count; ++i) other = (int)(s_starts[i] >> shift) != cuts[i];
+    if (other) {
+        s_starts.clear();
+        for (int i = 0; i < count; ++i) s_starts.push_back((uint32_t)std::max(0, cuts[i]) << shift);
+    }
+    s_mode = (Mode)mode;
+    s_sens = sens;
+    s_count = parts;
+    s_atk = atk;
+    s_semis = semis;
+    s_sel = count ? std::min(sel, count - 1) : 0;
+    s_snap = snap;
+    s_playing = playing;
+    s_chopping = chopping;
+    s_snapWanted = false;                       // the cuts come as they are
+    set_turned(turned, (Edit)stage, Param, Pitch, s_encGroup);
+    if ((int)(s_viewA >> shift) != viewA || (int)(s_viewB >> shift) != viewB)
+        request_view((uint32_t)viewA << shift, (uint32_t)viewB << shift);
+    if (count) show_slices();
+    else {
+        paint_pads();
+        show_buttons();
+        show_info();
+        if (s_wave) lv_obj_invalidate(s_wave);
+    }
+    if (said) set_text(s_info, kSaid[said]);
+    /* A file made a moment ago may get here after the first try to read it. */
+    if (drawn && s_ov.lo.empty() && !s_file.empty()) {
+        if (!s_ovPending && !s_viewWanted) {
+            s_loadError.clear();
+            s_loading = true;
+            request_view(s_viewA, s_viewB);
+        }
+        return p.later();
+    }
+
+    if (window == Kind) {
+        if (!s_kindDialog) ask_kind();
+    } else if (window == Fx) {
+        if (!s_overlay) fx_cb(nullptr);
+        if (!s_overlay) return p.later();       // the file is still being read
+        s_fx.semitones = fxSemis;
+        s_fxLp = lp;
+        s_fxHp = hp;
+        s_fxNorm = norm;
+        s_fx.lpHz = lp < crosspad::kFxCutoffCount ? crosspad::kFxCutoffs[lp] : 0;
+        s_fx.hpHz = hp >= 0 ? crosspad::kFxCutoffs[hp] : 0;
+        show_fx();
+        if (fxSaid) set_text(s_fxInfo, kFxSaid[fxSaid]);
+        set_turned(turned, (Edit)stage, FxPitch, FxHp, s_overlayGroup);
+    }
+    if (busy && (!s_busyOn || index_of(s_busyTitle, kBusyTitles) != busy)) busy_open(kBusyTitles[busy], what);
+    else if (!busy && window != Fx && s_busyOn && !s_fxPending && !s_exportPending) busy_end();
+}
+
 } // namespace
 
 lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
@@ -1655,6 +1924,7 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
 
     if (s_encGroup) lv_group_focus_obj(s_selBtn);
     s_timer = lv_timer_create(tick_cb, kTickMs, nullptr);
+    crosspad_gui::Place::set(place);
 
     if (app) {
         app->setOnBack(back_handler);
@@ -1671,6 +1941,7 @@ lv_obj_t* Slicer_create(lv_obj_t* parent, App* app)
 
 void Slicer_destroy(lv_obj_t* root)
 {
+    crosspad_gui::Place::clear(place);
     if (s_timer) {
         lv_timer_delete(s_timer);
         s_timer = nullptr;
@@ -1678,7 +1949,7 @@ void Slicer_destroy(lv_obj_t* root)
     if (auto* st = tools()) st->stopPreview();
     if (s_kindDialog) ui_modal_confirm_dismiss(s_kindDialog, false);   // on the top layer: it outlives the app
     crosspad_gui::nav_group_close(s_overlayGroup);
-    s_overlay = s_nameArea = nullptr;
+    s_overlay = s_nameArea = s_explorer = nullptr;
     s_root = s_wave = s_fileBtn = s_modeBtn = s_paramBtn = s_pitchBtn = s_playBtn = s_selBtn = s_moveBtn = s_atkBtn =
         s_snapBtn = s_info = s_top = s_fastBtn = nullptr;
     s_dragging = false;
