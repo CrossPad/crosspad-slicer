@@ -1,6 +1,6 @@
 {
     "name": "crosspad-slicer",
-    "version": "0.9.0",
+    "version": "0.10.0",
     "license": "GPL-3.0-or-later",
     "description": "Chop a loop into slices -- by its hits, into equal parts, or live on the pads -- and save it as a kit",
     "keywords": [
@@ -10,8 +10,8 @@
         "sample"
     ],
     "dependencies": {
-        "crosspad-core": ">=2.44.0,<3.0.0",
-        "crosspad-gui": ">=2.25.0,<3.0.0"
+        "crosspad-core": ">=2.65.0,<3.0.0",
+        "crosspad-gui": ">=2.26.0,<3.0.0"
     },
     "build": {
         "appLibrary": true
